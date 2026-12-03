@@ -60,6 +60,9 @@ def find_jumps_in_market(market, trades, args):
 
     final_yes = 1.0 if market["winner_index"] == 0 else 0.0
     market_end = trades["time"].max()
+    # Trades are sorted by time, so we can jump straight to a time window
+    # instead of scanning every trade (much faster on big datasets).
+    trade_times = trades["time"].values
 
     jumps = []
     skip_until = None
@@ -76,7 +79,9 @@ def find_jumps_in_market(market, trades, args):
         if not (0.05 <= before <= 0.95):
             continue
 
-        in_window = trades[(trades["time"] > start) & (trades["time"] <= when + pd.Timedelta(minutes=5))]
+        first = np.searchsorted(trade_times, start.to_datetime64(), side="right")
+        last = np.searchsorted(trade_times, (when + pd.Timedelta(minutes=5)).to_datetime64(), side="right")
+        in_window = trades.iloc[first:last]
         usd = in_window["usd"].sum()
         # Ignore "jumps" made by a couple of tiny trades in an empty market.
         if len(in_window) < args.min_trades or usd < args.min_usd:
@@ -101,6 +106,7 @@ def find_jumps_in_market(market, trades, args):
             "condition_id": market["condition_id"],
             "question": market["question"],
             "jump_time": when,
+            "window_minutes": args.window_minutes,
             "price_before": round(before, 4),
             "price_after": round(after, 4),
             "move": round(move, 4),
@@ -137,7 +143,9 @@ def main():
 
     markets = pd.read_csv(MARKETS_FILE)
     all_jumps = []
-    for _, market in markets.iterrows():
+    for number, (_, market) in enumerate(markets.iterrows(), start=1):
+        if number % 250 == 0:
+            print(f"  checked {number} of {len(markets)} markets, {len(all_jumps)} jumps so far", flush=True)
         trades = load_trades(market["condition_id"])
         if len(trades) < 50:
             continue

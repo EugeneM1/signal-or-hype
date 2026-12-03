@@ -4,7 +4,7 @@ When a prediction market's odds suddenly jump, is that real information or just 
 
 This project builds a model to tell the two apart, using how the jump traded and how accurate the traders behind it have been before. The goal is to test, on events that have not happened yet, whether that read predicts outcomes better than the market's own odds.
 
-**Status: early.** Data collection and jump detection work. The model and the forward test are not built yet. There are no results to report so far.
+**Status: first honest test done, and the market won.** On jumps the model had never seen, neither trading patterns nor wallet track records beat the market's own price. Details are under "First result" below. The forward test on live events is not built yet.
 
 ## The idea
 
@@ -21,9 +21,13 @@ Two kinds of evidence might separate them:
 |---|---|---|
 | 1. Collect | Downloads finished Polymarket markets and every trade in them (wallet, time, side, price, size) | Working |
 | 2. Find jumps | Rebuilds each market's price over time, finds fast moves, and records what happened afterwards | Working |
-| 3. Wallet track records | Scores each wallet's past accuracy, using only what was known before each jump | Not started |
-| 4. Model | Predicts whether a jump is real or hype from stages 2 and 3 | Not started |
+| 3. Wallet track records | Scores each wallet's past accuracy, using only what was known before each jump | Working |
+| 4. Model and test | Predicts whether a jump pointed at the winner, and scores it against the market's own price on later jumps it never saw | Working |
 | 5. Forward test | Locks in predictions on new jumps, waits for outcomes, and compares against the market's odds | Not started |
+
+### How a wallet's track record is measured
+
+For every finished market, each wallet's trades are scored as if held to the end: a winning token pays $1 and a losing one pays $0. A wallet's skill is its profit per dollar bet across past markets, with a small-sample adjustment so one lucky bet does not look like skill. When a jump is judged, only markets that had already finished before the jump started are counted, so the model never sees the future.
 
 ### What counts as a jump
 
@@ -52,10 +56,12 @@ python3 collect.py
 python3 collect.py --markets 500 --days 700
 ```
 
-Find the jumps:
+Find the jumps, then score the wallets behind them:
 
 ```
 python3 find_jumps.py
+python3 wallet_records.py
+python3 model.py
 ```
 
 Output goes to a `data` folder, which is not uploaded to GitHub because the trade files are large:
@@ -63,12 +69,35 @@ Output goes to a `data` folder, which is not uploaded to GitHub because the trad
 - `data/markets.csv`: one row per market, with the winning outcome
 - `data/trades/`: one file of trades per market
 - `data/jumps.csv`: one row per jump
+- `data/jumps_with_wallets.csv`: the same jumps, plus the track records of the wallets on each side
 
 `collect.py` is safe to stop and re-run. Markets already downloaded are skipped.
 
 ## Data source
 
 All data comes from Polymarket's public APIs, which need no account or key. Prices are rebuilt from individual trades, because the public price history for finished markets is too coarse to show a jump.
+
+## First result (December 2026)
+
+Data: 3,000 finished Polymarket markets, 7.5 million trades, 2,956 jumps in 1,075 markets.
+
+Test: the model learned from 1,550 jumps before February 2026 and was scored on 739 later jumps in 265 markets. Jumps whose markets had not finished by the start of the test period were left out of training, so no future information leaked in.
+
+| Forecast | Brier score (lower is better) |
+|---|---|
+| A. Market price as it is | 0.2004 |
+| B. Market price, corrected for average overconfidence | 0.2014 |
+| C. B plus trading patterns | 0.2024 |
+| D. C plus wallet track records | 0.2040 |
+
+None of the additions beat the market's own price. The differences from A to B and B to C are within noise, and adding wallet track records made the forecast slightly worse.
+
+Two things did show up, and both need more work before they mean anything:
+
+- In the test period, jumps pointed at the winner 56% of the time while the market priced them at 60% on average. A simple correction for that did not improve the score.
+- An early look at 600 markets suggested jumps pushed by better-performing wallets were right more often. That did not hold up in this test.
+
+What might be holding it back: wallet track records come only from these 3,000 markets, so most wallets' real histories are far larger than what the model sees, and the skill measure is noisy.
 
 ## How it will be judged
 

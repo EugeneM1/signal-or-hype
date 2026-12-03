@@ -50,7 +50,7 @@ class ApiError(Exception):
     """The server answered, but with an error we should not retry."""
 
 
-def get_json(url, params, tries=6):
+def get_json(url, params, tries=4):
     """Ask a URL for data and return the parsed answer.
 
     If the server is busy (or the internet hiccups) we wait and try again,
@@ -68,7 +68,7 @@ def get_json(url, params, tries=6):
         if response.status_code == 200:
             return response.json()
 
-        if response.status_code in (429, 502, 503, 504):
+        if response.status_code in (429, 500, 502, 503, 504):
             try:
                 wait = float(response.headers.get("Retry-After", 2 ** attempt))
             except ValueError:
@@ -125,48 +125,60 @@ def parse_market(raw):
     }
 
 
+def time_windows(days_back, window_days=30):
+    """Split the last N days into 30-day chunks, oldest first."""
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days_back)
+    windows = []
+    while start < now:
+        end = min(start + timedelta(days=window_days), now)
+        windows.append((start, end))
+        start = end
+    return windows
+
+
 def fetch_markets(how_many, min_volume, max_volume, days_back):
-    """Get a list of finished, cleanly resolved, two-outcome markets."""
-    since = datetime.now(timezone.utc) - timedelta(days=days_back)
-    params = {
-        "closed": "true",
-        "limit": 100,
-        "order": "volume_num",
-        "ascending": "false",
-        "volume_num_min": min_volume,
-        "volume_num_max": max_volume,
-        "end_date_min": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+    """Get a list of finished, cleanly resolved, two-outcome markets.
+
+    We take a similar number of markets from each 30-day stretch, so the
+    data is spread across time instead of bunched into one month. That
+    matters later: a trader's track record can only use markets that
+    finished BEFORE the moment we are judging.
+    """
+    windows = time_windows(days_back)
+    per_window = -(-how_many // len(windows))  # divide, rounding up
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
 
     markets = []
     seen = set()
-    first_page = True
-    while len(markets) < how_many:
-        try:
+    for window_start, window_end in windows:
+        params = {
+            "closed": "true",
+            "limit": 100,
+            "volume_num_min": min_volume,
+            "volume_num_max": max_volume,
+            "end_date_min": window_start.strftime(fmt),
+            "end_date_max": window_end.strftime(fmt),
+        }
+        taken = 0
+        while taken < per_window and len(markets) < how_many:
             page = get_json(MARKETS_URL, params)
-        except ApiError:
-            # If the server rejects our sort order, try once without it.
-            if first_page and "order" in params:
-                print("  (server did not accept the sort order, continuing without it)")
-                params.pop("order")
-                params.pop("ascending")
-                continue
-            raise
-        first_page = False
-
-        for raw in page.get("markets", []):
-            market = parse_market(raw)
-            if market and market["condition_id"] not in seen:
-                seen.add(market["condition_id"])
-                markets.append(market)
-                if len(markets) >= how_many:
-                    break
-
-        cursor = page.get("next_cursor")
-        if not cursor:
+            for raw in page.get("markets", []):
+                market = parse_market(raw)
+                if market and market["condition_id"] not in seen:
+                    seen.add(market["condition_id"])
+                    markets.append(market)
+                    taken += 1
+                    if taken >= per_window or len(markets) >= how_many:
+                        break
+            cursor = page.get("next_cursor")
+            if not cursor:
+                break
+            params["after_cursor"] = cursor
+            time.sleep(0.2)
+        print(f"  {window_start:%b %Y}: {taken} markets")
+        if len(markets) >= how_many:
             break
-        params["after_cursor"] = cursor
-        time.sleep(0.2)
 
     return markets
 
@@ -228,6 +240,7 @@ def main():
 
     print("Step 2: downloading trades for each market...")
     total_trades = 0
+    skipped = []
     for number, market in enumerate(markets, start=1):
         path = os.path.join(TRADES_DIR, market["condition_id"] + ".csv")
         label = market["question"][:60]
@@ -237,7 +250,13 @@ def main():
             market["hit_trade_cap"] = ""
             print(f"  [{number}/{len(markets)}] already have it: {label}")
         else:
-            trades, hit_cap = fetch_trades(market["condition_id"], args.max_trades)
+            try:
+                trades, hit_cap = fetch_trades(market["condition_id"], args.max_trades)
+            except ApiError as error:
+                # One market the server can't give us shouldn't stop the whole run.
+                print(f"  [{number}/{len(markets)}] SKIPPED (server error): {label}")
+                skipped.append(market["condition_id"])
+                continue
             save_trades(path, trades)
             market["n_trades"] = len(trades)
             market["hit_trade_cap"] = "yes" if hit_cap else ""
@@ -247,9 +266,12 @@ def main():
     with open(MARKETS_FILE, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=MARKET_COLUMNS)
         writer.writeheader()
+        markets = [m for m in markets if m["condition_id"] not in skipped]
         writer.writerows(markets)
 
     print()
+    if skipped:
+        print(f"Skipped {len(skipped)} markets the server could not return.")
     print(f"Done. {len(markets)} markets and {total_trades:,} trades saved in the '{DATA_DIR}' folder.")
     print(f"  Market list: {MARKETS_FILE}")
     print(f"  Trades:      {TRADES_DIR}/ (one file per market)")
