@@ -4,7 +4,7 @@ When a prediction market's odds suddenly jump, is that real information or just 
 
 This project builds a model to tell the two apart, using how the jump traded and how accurate the traders behind it have been before. The goal is to test, on events that have not happened yet, whether that read predicts outcomes better than the market's own odds.
 
-**Status: first honest test done, and the market won.** On jumps the model had never seen, neither trading patterns nor wallet track records beat the market's own price. Details are under "First result" below. The forward test on live events is not built yet.
+**Status: two tests run.** Predicting the eventual winner: the market won. Predicting which jumps reverse within a day: wallet track records added a small, borderline improvement that still needs confirming. Details are below and in PLAN.md. The forward test on live events is not built yet.
 
 ## The idea
 
@@ -62,6 +62,7 @@ Find the jumps, then score the wallets behind them:
 python3 find_jumps.py
 python3 wallet_records.py
 python3 model.py
+python3 reversal_model.py
 ```
 
 Output goes to a `data` folder, which is not uploaded to GitHub because the trade files are large:
@@ -98,6 +99,22 @@ Two things did show up, and both need more work before they mean anything:
 - An early look at 600 markets suggested jumps pushed by better-performing wallets were right more often. That did not hold up in this test.
 
 What might be holding it back: wallet track records come only from these 3,000 markets, so most wallets' real histories are far larger than what the model sees, and the skill measure is noisy.
+
+## Second result: which jumps reverse within a day? (December 2026)
+
+The plan for this test was written in PLAN.md before it was run.
+
+A jump counts as reversed if less than half of the move is still there 24 hours later. Tested on the same 739 later jumps.
+
+| Forecast | Brier (lower is better) | AUC (0.5 is a coin flip) |
+|---|---|---|
+| A. Average reversal rate | 0.2316 | 0.500 |
+| B. Trading patterns | 0.2322 | 0.534 |
+| C. B plus wallet track records | 0.2299 | 0.560 |
+
+Adding wallet track records improved on trading patterns alone by a small margin that just clears the noise. The full model does not clearly beat simply using the average reversal rate. Sorted by the model's predicted chance of reversing, the bottom third of test jumps reversed 30.5% of the time and the top third 40.1%.
+
+This is a weak lead, not a finding. The wallet effect also does not run in the simple "smart money" direction, which needs its own look. The live forward test is the real judge.
 
 ## How it will be judged
 
